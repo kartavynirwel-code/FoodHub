@@ -37,18 +37,20 @@ public class OrderController {
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
-    /** GET /orders/{id} — get a specific order */
+    /** GET /orders/{id} — get a specific order (only if it belongs to the caller) */
     @GetMapping("/{id}")
-    public ResponseEntity<OrderResponse> getOrder(@PathVariable Long id) {
-        log.info("GET /orders/{}", id);
-        return ResponseEntity.ok(orderService.getOrderById(id));
+    public ResponseEntity<OrderResponse> getOrder(@PathVariable Long id, HttpServletRequest httpRequest) {
+        Long requestingUserId = (Long) httpRequest.getAttribute("authenticatedUserId");
+        log.info("GET /orders/{} from userId={}", id, requestingUserId);
+        return ResponseEntity.ok(orderService.getOrderById(id, requestingUserId));
     }
 
-    /** GET /orders/user/{userId} — get all orders for a user */
+    /** GET /orders/user/{userId} — get all orders for a user (only your own) */
     @GetMapping("/user/{userId}")
-    public ResponseEntity<List<OrderResponse>> getOrdersByUser(@PathVariable Long userId) {
-        log.info("GET /orders/user/{}", userId);
-        return ResponseEntity.ok(orderService.getOrdersByUserId(userId));
+    public ResponseEntity<List<OrderResponse>> getOrdersByUser(@PathVariable Long userId, HttpServletRequest httpRequest) {
+        Long requestingUserId = (Long) httpRequest.getAttribute("authenticatedUserId");
+        log.info("GET /orders/user/{} from userId={}", userId, requestingUserId);
+        return ResponseEntity.ok(orderService.getOrdersByUserId(userId, requestingUserId));
     }
 
     /** Health check */

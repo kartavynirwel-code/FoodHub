@@ -1,0 +1,539 @@
+diff --git a/api-gateway/Dockerfile b/api-gateway/Dockerfile
+index 6f79d43..c17389b 100755
+--- a/api-gateway/Dockerfile
++++ b/api-gateway/Dockerfile
+@@ -8,6 +8,8 @@ RUN apk add --no-cache maven && mvn -q clean package -DskipTests
+ # ── Runtime stage ──────────────────────────────────────────
+ FROM eclipse-temurin:21-jre-alpine
+ WORKDIR /app
++RUN addgroup -S app && adduser -S app -G app
+ COPY --from=build /app/target/*.jar app.jar
++USER app
+ EXPOSE 8080
+ ENTRYPOINT ["java", "-jar", "app.jar"]
+diff --git a/api-gateway/src/main/resources/application.yml b/api-gateway/src/main/resources/application.yml
+index dd6a3f6..fb1c0aa 100755
+--- a/api-gateway/src/main/resources/application.yml
++++ b/api-gateway/src/main/resources/application.yml
+@@ -7,13 +7,22 @@ spring:
+ 
+   cloud:
+     gateway:
+-      # Global CORS config
++      # Global CORS config — set ALLOWED_ORIGINS (comma-separated) in prod,
++      # defaults to local frontend dev servers only.
+       globalcors:
+         corsConfigurations:
+           '[/**]':
+-            allowedOrigins: "*"
+-            allowedMethods: "*"
+-            allowedHeaders: "*"
++            allowedOriginPatterns: ${ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
++            allowedMethods:
++              - GET
++              - POST
++              - PUT
++              - DELETE
++              - OPTIONS
++            allowedHeaders:
++              - Authorization
++              - Content-Type
++            allowCredentials: true
+ 
+       routes:
+ 
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 5b098c8..931f468 100755
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -52,6 +52,7 @@ services:
+       DB_USERNAME: ${DB_USERNAME}
+       DB_PASSWORD: ${DB_PASSWORD}
+       SERVER_PORT: ${RESTAURANT_SERVICE_PORT}
++      JWT_SECRET: ${JWT_SECRET}
+     ports:
+       - "${RESTAURANT_SERVICE_PORT}:${RESTAURANT_SERVICE_PORT}"
+     networks:
+@@ -97,6 +98,7 @@ services:
+       DB_PASSWORD: ${DB_PASSWORD}
+       SERVER_PORT: ${PAYMENT_SERVICE_PORT}
+       PAYMENT_SUCCESS_RATE: ${PAYMENT_SUCCESS_RATE}
++      JWT_SECRET: ${JWT_SECRET}
+     ports:
+       - "${PAYMENT_SERVICE_PORT}:${PAYMENT_SERVICE_PORT}"
+     networks:
+diff --git a/order-service/Dockerfile b/order-service/Dockerfile
+index 5c7943f..776e4d7 100755
+--- a/order-service/Dockerfile
++++ b/order-service/Dockerfile
+@@ -8,6 +8,8 @@ RUN apk add --no-cache maven && mvn -q clean package -DskipTests
+ # ── Runtime stage ──────────────────────────────────────────
+ FROM eclipse-temurin:21-jre-alpine
+ WORKDIR /app
++RUN addgroup -S app && adduser -S app -G app
+ COPY --from=build /app/target/*.jar app.jar
++USER app
+ EXPOSE 8084
+ ENTRYPOINT ["java", "-jar", "app.jar"]
+diff --git a/order-service/src/main/java/com/foodhub/order/client/PaymentServiceClient.java b/order-service/src/main/java/com/foodhub/order/client/PaymentServiceClient.java
+index 6954704..6a3f76c 100755
+--- a/order-service/src/main/java/com/foodhub/order/client/PaymentServiceClient.java
++++ b/order-service/src/main/java/com/foodhub/order/client/PaymentServiceClient.java
+@@ -24,13 +24,14 @@ public class PaymentServiceClient {
+      * Returns PaymentResponse with status SUCCESS or FAILED.
+      * Throws RuntimeException on network errors.
+      */
+-    public PaymentResponse processPayment(PaymentRequest request) {
++    public PaymentResponse processPayment(PaymentRequest request, String bearerToken) {
+         log.info("Calling Payment Service: POST /payments/process | ref={} amount={}",
+                 request.getOrderReference(), request.getAmount());
+         try {
+             return webClient.post()
+                     .uri("/payments/process")
+                     .contentType(MediaType.APPLICATION_JSON)
++                    .header("Authorization", bearerToken)
+                     .bodyValue(request)
+                     .retrieve()
+                     .bodyToMono(PaymentResponse.class)
+diff --git a/order-service/src/main/java/com/foodhub/order/controller/OrderController.java b/order-service/src/main/java/com/foodhub/order/controller/OrderController.java
+index 242f93a..16b5b91 100755
+--- a/order-service/src/main/java/com/foodhub/order/controller/OrderController.java
++++ b/order-service/src/main/java/com/foodhub/order/controller/OrderController.java
+@@ -37,18 +37,20 @@ public class OrderController {
+         return ResponseEntity.status(HttpStatus.CREATED).body(response);
+     }
+ 
+-    /** GET /orders/{id} — get a specific order */
++    /** GET /orders/{id} — get a specific order (only if it belongs to the caller) */
+     @GetMapping("/{id}")
+-    public ResponseEntity<OrderResponse> getOrder(@PathVariable Long id) {
+-        log.info("GET /orders/{}", id);
+-        return ResponseEntity.ok(orderService.getOrderById(id));
++    public ResponseEntity<OrderResponse> getOrder(@PathVariable Long id, HttpServletRequest httpRequest) {
++        Long requestingUserId = (Long) httpRequest.getAttribute("authenticatedUserId");
++        log.info("GET /orders/{} from userId={}", id, requestingUserId);
++        return ResponseEntity.ok(orderService.getOrderById(id, requestingUserId));
+     }
+ 
+-    /** GET /orders/user/{userId} — get all orders for a user */
++    /** GET /orders/user/{userId} — get all orders for a user (only your own) */
+     @GetMapping("/user/{userId}")
+-    public ResponseEntity<List<OrderResponse>> getOrdersByUser(@PathVariable Long userId) {
+-        log.info("GET /orders/user/{}", userId);
+-        return ResponseEntity.ok(orderService.getOrdersByUserId(userId));
++    public ResponseEntity<List<OrderResponse>> getOrdersByUser(@PathVariable Long userId, HttpServletRequest httpRequest) {
++        Long requestingUserId = (Long) httpRequest.getAttribute("authenticatedUserId");
++        log.info("GET /orders/user/{} from userId={}", userId, requestingUserId);
++        return ResponseEntity.ok(orderService.getOrdersByUserId(userId, requestingUserId));
+     }
+ 
+     /** Health check */
+diff --git a/order-service/src/main/java/com/foodhub/order/exception/GlobalExceptionHandler.java b/order-service/src/main/java/com/foodhub/order/exception/GlobalExceptionHandler.java
+index 43e60d3..a474997 100755
+--- a/order-service/src/main/java/com/foodhub/order/exception/GlobalExceptionHandler.java
++++ b/order-service/src/main/java/com/foodhub/order/exception/GlobalExceptionHandler.java
+@@ -26,6 +26,14 @@ public class GlobalExceptionHandler {
+         return buildError(HttpStatus.BAD_REQUEST, "Validation failed", fieldErrors);
+     }
+ 
++    /** Ownership violations: accessing another user's order (403) */
++    @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)
++    public ResponseEntity<Map<String, Object>> handleAccessDenied(
++            org.springframework.security.access.AccessDeniedException ex) {
++        log.warn("Access denied: {}", ex.getMessage());
++        return buildError(HttpStatus.FORBIDDEN, ex.getMessage(), null);
++    }
++
+     /** Business rule violations: item unavailable, user not found, etc. (400/404) */
+     @ExceptionHandler(IllegalArgumentException.class)
+     public ResponseEntity<Map<String, Object>> handleIllegalArg(IllegalArgumentException ex) {
+diff --git a/order-service/src/main/java/com/foodhub/order/service/OrderService.java b/order-service/src/main/java/com/foodhub/order/service/OrderService.java
+index bdc4702..1c578ec 100755
+--- a/order-service/src/main/java/com/foodhub/order/service/OrderService.java
++++ b/order-service/src/main/java/com/foodhub/order/service/OrderService.java
+@@ -102,7 +102,7 @@ public class OrderService {
+         PaymentResponse paymentResponse;
+ 
+         try {
+-            paymentResponse = paymentClient.processPayment(paymentRequest);
++            paymentResponse = paymentClient.processPayment(paymentRequest, bearerToken);
+         } catch (RuntimeException e) {
+             // Payment service unavailable — mark order as FAILED
+             savedOrder.setStatus(OrderStatus.FAILED);
+@@ -128,13 +128,21 @@ public class OrderService {
+         return toResponse(finalOrder);
+     }
+ 
+-    public OrderResponse getOrderById(Long orderId) {
++    public OrderResponse getOrderById(Long orderId, Long requestingUserId) {
+         Order order = orderRepository.findById(orderId)
+                 .orElseThrow(() -> new IllegalArgumentException("Order not found with id: " + orderId));
++        if (!order.getUserId().equals(requestingUserId)) {
++            throw new org.springframework.security.access.AccessDeniedException(
++                    "You are not allowed to view this order.");
++        }
+         return toResponse(order);
+     }
+ 
+-    public List<OrderResponse> getOrdersByUserId(Long userId) {
++    public List<OrderResponse> getOrdersByUserId(Long userId, Long requestingUserId) {
++        if (!userId.equals(requestingUserId)) {
++            throw new org.springframework.security.access.AccessDeniedException(
++                    "You are not allowed to view another user's orders.");
++        }
+         return orderRepository.findByUserId(userId)
+                 .stream()
+                 .map(this::toResponse)
+diff --git a/payment-service/Dockerfile b/payment-service/Dockerfile
+index c1bc3af..bf0607d 100755
+--- a/payment-service/Dockerfile
++++ b/payment-service/Dockerfile
+@@ -1,8 +1,11 @@
+ # ── Runtime stage ──────────────────────────────────────────
+ FROM python:3.12-slim
+ WORKDIR /app
++RUN groupadd -r app && useradd -r -g app app
+ COPY requirements.txt .
+ RUN pip install --no-cache-dir -r requirements.txt
+ COPY . .
++RUN chown -R app:app /app
++USER app
+ EXPOSE 8083
+ CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8083"]
+diff --git a/payment-service/app/auth.py b/payment-service/app/auth.py
+new file mode 100644
+index 0000000..e9dca77
+--- /dev/null
++++ b/payment-service/app/auth.py
+@@ -0,0 +1,29 @@
++import jwt
++from fastapi import Header, HTTPException, status
++
++from app.config import settings
++
++
++def verify_token(authorization: str = Header(default=None)) -> dict:
++    """
++    Validates the shared JWT (same secret as user/order service).
++    Payment endpoints should only ever be called by order-service,
++    which forwards the caller's bearer token.
++    """
++    if not authorization or not authorization.startswith("Bearer "):
++        raise HTTPException(
++            status_code=status.HTTP_401_UNAUTHORIZED,
++            detail="Missing or malformed Authorization header.",
++        )
++
++    token = authorization.split(" ", 1)[1]
++
++    try:
++        payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
++    except jwt.PyJWTError:
++        raise HTTPException(
++            status_code=status.HTTP_401_UNAUTHORIZED,
++            detail="Invalid or expired token.",
++        )
++
++    return payload
+diff --git a/payment-service/app/config.py b/payment-service/app/config.py
+index c0d7b19..69e818b 100755
+--- a/payment-service/app/config.py
++++ b/payment-service/app/config.py
+@@ -9,6 +9,7 @@ class Settings(BaseSettings):
+     db_password: str
+     server_port: int = 8083
+     payment_success_rate: float = 0.9
++    jwt_secret: str
+ 
+     model_config = SettingsConfigDict(
+         env_file=".env",
+diff --git a/payment-service/app/main.py b/payment-service/app/main.py
+index 3ea3640..c23fcdc 100755
+--- a/payment-service/app/main.py
++++ b/payment-service/app/main.py
+@@ -6,6 +6,7 @@ from fastapi import FastAPI, Depends, HTTPException, status
+ from sqlalchemy.orm import Session
+ from sqlalchemy.exc import IntegrityError
+ 
++from app.auth import verify_token
+ from app.config import settings
+ from app.database import engine, get_db, Base
+ from app.models import Payment
+@@ -38,7 +39,11 @@ def health():
+     status_code=status.HTTP_200_OK,
+     tags=["Payments"],
+ )
+-def process_payment(request: PaymentRequest, db: Session = Depends(get_db)):
++def process_payment(
++    request: PaymentRequest,
++    db: Session = Depends(get_db),
++    _claims: dict = Depends(verify_token),
++):
+     logger.info(
+         "Processing payment | ref=%s amount=%.2f",
+         request.order_reference,
+@@ -79,7 +84,11 @@ def process_payment(request: PaymentRequest, db: Session = Depends(get_db)):
+     response_model=PaymentResponse,
+     tags=["Payments"],
+ )
+-def get_payment(order_reference: str, db: Session = Depends(get_db)):
++def get_payment(
++    order_reference: str,
++    db: Session = Depends(get_db),
++    _claims: dict = Depends(verify_token),
++):
+     payment = (
+         db.query(Payment)
+         .filter(Payment.order_reference == order_reference)
+diff --git a/payment-service/requirements.txt b/payment-service/requirements.txt
+index cfe0a63..d6fd929 100755
+--- a/payment-service/requirements.txt
++++ b/payment-service/requirements.txt
+@@ -4,3 +4,4 @@ sqlalchemy==2.0.30
+ mysql-connector-python==8.4.0
+ pydantic-settings==2.2.1
+ python-dotenv==1.0.1
++PyJWT==2.8.0
+diff --git a/restaurant-service/Dockerfile b/restaurant-service/Dockerfile
+index ce7e1c2..b4d14f9 100755
+--- a/restaurant-service/Dockerfile
++++ b/restaurant-service/Dockerfile
+@@ -8,6 +8,8 @@ RUN apk add --no-cache maven && mvn -q clean package -DskipTests
+ # ── Runtime stage ──────────────────────────────────────────
+ FROM eclipse-temurin:21-jre-alpine
+ WORKDIR /app
++RUN addgroup -S app && adduser -S app -G app
+ COPY --from=build /app/target/*.jar app.jar
++USER app
+ EXPOSE 8081
+ ENTRYPOINT ["java", "-jar", "app.jar"]
+diff --git a/restaurant-service/pom.xml b/restaurant-service/pom.xml
+index 9516773..a789252 100755
+--- a/restaurant-service/pom.xml
++++ b/restaurant-service/pom.xml
+@@ -19,6 +19,7 @@
+ 
+     <properties>
+         <java.version>17</java.version>
++        <jjwt.version>0.11.5</jjwt.version>
+     </properties>
+ 
+     <dependencies>
+@@ -34,6 +35,29 @@
+             <groupId>org.springframework.boot</groupId>
+             <artifactId>spring-boot-starter-validation</artifactId>
+         </dependency>
++        <!-- Security -->
++        <dependency>
++            <groupId>org.springframework.boot</groupId>
++            <artifactId>spring-boot-starter-security</artifactId>
++        </dependency>
++        <!-- JWT -->
++        <dependency>
++            <groupId>io.jsonwebtoken</groupId>
++            <artifactId>jjwt-api</artifactId>
++            <version>${jjwt.version}</version>
++        </dependency>
++        <dependency>
++            <groupId>io.jsonwebtoken</groupId>
++            <artifactId>jjwt-impl</artifactId>
++            <version>${jjwt.version}</version>
++            <scope>runtime</scope>
++        </dependency>
++        <dependency>
++            <groupId>io.jsonwebtoken</groupId>
++            <artifactId>jjwt-jackson</artifactId>
++            <version>${jjwt.version}</version>
++            <scope>runtime</scope>
++        </dependency>
+         <dependency>
+             <groupId>com.mysql</groupId>
+             <artifactId>mysql-connector-j</artifactId>
+diff --git a/restaurant-service/src/main/java/com/foodhub/restaurant/config/SecurityConfig.java b/restaurant-service/src/main/java/com/foodhub/restaurant/config/SecurityConfig.java
+new file mode 100644
+index 0000000..05de2f5
+--- /dev/null
++++ b/restaurant-service/src/main/java/com/foodhub/restaurant/config/SecurityConfig.java
+@@ -0,0 +1,38 @@
++package com.foodhub.restaurant.config;
++
++import com.foodhub.restaurant.security.JwtFilter;
++import lombok.RequiredArgsConstructor;
++import org.springframework.context.annotation.Bean;
++import org.springframework.context.annotation.Configuration;
++import org.springframework.http.HttpMethod;
++import org.springframework.security.config.annotation.web.builders.HttpSecurity;
++import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
++import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
++import org.springframework.security.config.http.SessionCreationPolicy;
++import org.springframework.security.web.SecurityFilterChain;
++import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
++
++@Configuration
++@EnableWebSecurity
++@RequiredArgsConstructor
++public class SecurityConfig {
++
++    private final JwtFilter jwtFilter;
++
++    @Bean
++    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
++        http
++            .csrf(AbstractHttpConfigurer::disable)
++            .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
++            .authorizeHttpRequests(auth -> auth
++                .requestMatchers("/health", "/actuator/**").permitAll()
++                // Browsing restaurants/menu stays public (read-only)
++                .requestMatchers(HttpMethod.GET, "/restaurants/**", "/menu-items/**").permitAll()
++                // Creating/updating restaurants and menu items requires a valid token
++                .anyRequest().authenticated()
++            )
++            .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
++
++        return http.build();
++    }
++}
+diff --git a/restaurant-service/src/main/java/com/foodhub/restaurant/security/JwtFilter.java b/restaurant-service/src/main/java/com/foodhub/restaurant/security/JwtFilter.java
+new file mode 100644
+index 0000000..ab6a40d
+--- /dev/null
++++ b/restaurant-service/src/main/java/com/foodhub/restaurant/security/JwtFilter.java
+@@ -0,0 +1,44 @@
++package com.foodhub.restaurant.security;
++
++import jakarta.servlet.FilterChain;
++import jakarta.servlet.ServletException;
++import jakarta.servlet.http.HttpServletRequest;
++import jakarta.servlet.http.HttpServletResponse;
++import lombok.RequiredArgsConstructor;
++import lombok.extern.slf4j.Slf4j;
++import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
++import org.springframework.security.core.context.SecurityContextHolder;
++import org.springframework.stereotype.Component;
++import org.springframework.web.filter.OncePerRequestFilter;
++
++import java.io.IOException;
++import java.util.Collections;
++
++@Component
++@RequiredArgsConstructor
++@Slf4j
++public class JwtFilter extends OncePerRequestFilter {
++
++    private final JwtUtil jwtUtil;
++
++    @Override
++    protected void doFilterInternal(HttpServletRequest request,
++                                    HttpServletResponse response,
++                                    FilterChain filterChain)
++            throws ServletException, IOException {
++
++        String authHeader = request.getHeader("Authorization");
++
++        if (authHeader != null && authHeader.startsWith("Bearer ")) {
++            String token = authHeader.substring(7);
++            if (jwtUtil.isTokenValid(token)) {
++                UsernamePasswordAuthenticationToken auth =
++                        new UsernamePasswordAuthenticationToken("authenticated-service-call", null, Collections.emptyList());
++                SecurityContextHolder.getContext().setAuthentication(auth);
++                log.debug("JWT validated for {}", request.getRequestURI());
++            }
++        }
++
++        filterChain.doFilter(request, response);
++    }
++}
+diff --git a/restaurant-service/src/main/java/com/foodhub/restaurant/security/JwtUtil.java b/restaurant-service/src/main/java/com/foodhub/restaurant/security/JwtUtil.java
+new file mode 100644
+index 0000000..05decc0
+--- /dev/null
++++ b/restaurant-service/src/main/java/com/foodhub/restaurant/security/JwtUtil.java
+@@ -0,0 +1,41 @@
++package com.foodhub.restaurant.security;
++
++import io.jsonwebtoken.Claims;
++import io.jsonwebtoken.JwtException;
++import io.jsonwebtoken.Jwts;
++import io.jsonwebtoken.security.Keys;
++import lombok.extern.slf4j.Slf4j;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.stereotype.Component;
++
++import java.nio.charset.StandardCharsets;
++import java.security.Key;
++
++@Component
++@Slf4j
++public class JwtUtil {
++
++    private final Key signingKey;
++
++    public JwtUtil(@Value("${jwt.secret}") String secret) {
++        this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
++    }
++
++    public Claims extractAllClaims(String token) {
++        return Jwts.parserBuilder()
++                .setSigningKey(signingKey)
++                .build()
++                .parseClaimsJws(token)
++                .getBody();
++    }
++
++    public boolean isTokenValid(String token) {
++        try {
++            extractAllClaims(token);
++            return true;
++        } catch (JwtException | IllegalArgumentException e) {
++            log.warn("Invalid JWT token: {}", e.getMessage());
++            return false;
++        }
++    }
++}
+diff --git a/restaurant-service/src/main/resources/application.yml b/restaurant-service/src/main/resources/application.yml
+index e44b247..c7e8cf3 100755
+--- a/restaurant-service/src/main/resources/application.yml
++++ b/restaurant-service/src/main/resources/application.yml
+@@ -20,6 +20,9 @@ spring:
+         dialect: org.hibernate.dialect.MySQLDialect
+         format_sql: true
+ 
++jwt:
++  secret: ${JWT_SECRET}
++
+ logging:
+   level:
+     com.foodhub: INFO
+diff --git a/user-service/Dockerfile b/user-service/Dockerfile
+index c34020e..2b95094 100755
+--- a/user-service/Dockerfile
++++ b/user-service/Dockerfile
+@@ -4,5 +4,7 @@ WORKDIR /app
+ COPY package*.json ./
+ RUN npm install --omit=dev
+ COPY . .
++RUN chown -R node:node /app
++USER node
+ EXPOSE 8082
+ CMD ["node", "app.js"]
+diff --git a/user-service/src/controllers/userController.js b/user-service/src/controllers/userController.js
+index 1388bdb..5a7602c 100755
+--- a/user-service/src/controllers/userController.js
++++ b/user-service/src/controllers/userController.js
+@@ -80,9 +80,16 @@ async function login(req, res, next) {
+ }
+ 
+ // ── GET /users/:id ─────────────────────────────────────────
++// Only the token owner may fetch this record (order-service forwards
++// the placing user's own token and their own id, so this stays compatible).
+ async function getUserById(req, res, next) {
+   try {
+     const { id } = req.params;
++
++    if (String(req.user.userId) !== String(id)) {
++      return res.status(403).json({ error: 'You are not allowed to view this user.' });
++    }
++
+     const [rows] = await pool.query(
+       'SELECT id, name, email, phone, delivery_address, created_at FROM users WHERE id = ?',
+       [id]

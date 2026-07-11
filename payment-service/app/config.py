@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     db_password: str
     server_port: int = 8083
     payment_success_rate: float = 0.9
+    jwt_secret: str
 
     model_config = SettingsConfigDict(
         env_file=".env",

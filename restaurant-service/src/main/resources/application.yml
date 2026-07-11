@@ -20,6 +20,9 @@ spring:
         dialect: org.hibernate.dialect.MySQLDialect
         format_sql: true
 
+jwt:
+  secret: ${JWT_SECRET}
+
 logging:
   level:
     com.foodhub: INFO

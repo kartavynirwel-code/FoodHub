@@ -102,7 +102,7 @@ public class OrderService {
         PaymentResponse paymentResponse;
 
         try {
-            paymentResponse = paymentClient.processPayment(paymentRequest);
+            paymentResponse = paymentClient.processPayment(paymentRequest, bearerToken);
         } catch (RuntimeException e) {
             // Payment service unavailable — mark order as FAILED
             savedOrder.setStatus(OrderStatus.FAILED);
@@ -128,13 +128,21 @@ public class OrderService {
         return toResponse(finalOrder);
     }
 
-    public OrderResponse getOrderById(Long orderId) {
+    public OrderResponse getOrderById(Long orderId, Long requestingUserId) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new IllegalArgumentException("Order not found with id: " + orderId));
+        if (!order.getUserId().equals(requestingUserId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "You are not allowed to view this order.");
+        }
         return toResponse(order);
     }
 
-    public List<OrderResponse> getOrdersByUserId(Long userId) {
+    public List<OrderResponse> getOrdersByUserId(Long userId, Long requestingUserId) {
+        if (!userId.equals(requestingUserId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "You are not allowed to view another user's orders.");
+        }
         return orderRepository.findByUserId(userId)
                 .stream()
                 .map(this::toResponse)

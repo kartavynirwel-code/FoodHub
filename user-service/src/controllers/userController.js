@@ -80,9 +80,16 @@ async function login(req, res, next) {
 }
 
 // ── GET /users/:id ─────────────────────────────────────────
+// Only the token owner may fetch this record (order-service forwards
+// the placing user's own token and their own id, so this stays compatible).
 async function getUserById(req, res, next) {
   try {
     const { id } = req.params;
+
+    if (String(req.user.userId) !== String(id)) {
+      return res.status(403).json({ error: 'You are not allowed to view this user.' });
+    }
+
     const [rows] = await pool.query(
       'SELECT id, name, email, phone, delivery_address, created_at FROM users WHERE id = ?',
       [id]

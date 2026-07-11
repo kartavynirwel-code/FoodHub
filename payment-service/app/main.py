@@ -6,6 +6,7 @@ from fastapi import FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
+from app.auth import verify_token
 from app.config import settings
 from app.database import engine, get_db, Base
 from app.models import Payment
@@ -38,7 +39,11 @@ def health():
     status_code=status.HTTP_200_OK,
     tags=["Payments"],
 )
-def process_payment(request: PaymentRequest, db: Session = Depends(get_db)):
+def process_payment(
+    request: PaymentRequest,
+    db: Session = Depends(get_db),
+    _claims: dict = Depends(verify_token),
+):
     logger.info(
         "Processing payment | ref=%s amount=%.2f",
         request.order_reference,
@@ -79,7 +84,11 @@ def process_payment(request: PaymentRequest, db: Session = Depends(get_db)):
     response_model=PaymentResponse,
     tags=["Payments"],
 )
-def get_payment(order_reference: str, db: Session = Depends(get_db)):
+def get_payment(
+    order_reference: str,
+    db: Session = Depends(get_db),
+    _claims: dict = Depends(verify_token),
+):
     payment = (
         db.query(Payment)
         .filter(Payment.order_reference == order_reference)
