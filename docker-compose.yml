@@ -1,0 +1,156 @@
+# ============================================================
+# FoodHub — Docker Compose
+# All env vars injected from root .env file.
+# ============================================================
+
+networks:
+  foodhub-net:
+    driver: bridge
+
+volumes:
+  mysql-data:
+
+services:
+
+  # ── MySQL ────────────────────────────────────────────────
+  mysql:
+    image: mysql:8.0
+    container_name: foodhub-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME}
+      MYSQL_USER: ${DB_USERNAME}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "3307:3306"   # mapped to 3307 to avoid conflict with local MySQL on 3306
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - foodhub-net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u${DB_USERNAME}", "-p${DB_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ── Restaurant Service (Spring Boot) ─────────────────────
+  restaurant-service:
+    build:
+      context: ./restaurant-service
+    container_name: foodhub-restaurant
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_NAME: ${DB_NAME}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      SERVER_PORT: ${RESTAURANT_SERVICE_PORT}
+    ports:
+      - "${RESTAURANT_SERVICE_PORT}:${RESTAURANT_SERVICE_PORT}"
+    networks:
+      - foodhub-net
+
+  # ── User Service (Node.js) ───────────────────────────────
+  user-service:
+    build:
+      context: ./user-service
+    container_name: foodhub-user
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_NAME: ${DB_NAME}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      SERVER_PORT: ${USER_SERVICE_PORT}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRY_MS: ${JWT_EXPIRY_MS}
+    ports:
+      - "${USER_SERVICE_PORT}:${USER_SERVICE_PORT}"
+    networks:
+      - foodhub-net
+
+  # ── Payment Service (Python / FastAPI) ───────────────────
+  payment-service:
+    build:
+      context: ./payment-service
+    container_name: foodhub-payment
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_NAME: ${DB_NAME}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      SERVER_PORT: ${PAYMENT_SERVICE_PORT}
+      PAYMENT_SUCCESS_RATE: ${PAYMENT_SUCCESS_RATE}
+    ports:
+      - "${PAYMENT_SERVICE_PORT}:${PAYMENT_SERVICE_PORT}"
+    networks:
+      - foodhub-net
+
+  # ── Order Service (Spring Boot) ──────────────────────────
+  order-service:
+    build:
+      context: ./order-service
+    container_name: foodhub-order
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      restaurant-service:
+        condition: service_started
+      user-service:
+        condition: service_started
+      payment-service:
+        condition: service_started
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_NAME: ${DB_NAME}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      SERVER_PORT: ${ORDER_SERVICE_PORT}
+      JWT_SECRET: ${JWT_SECRET}
+      RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL}
+      USER_SERVICE_URL: ${USER_SERVICE_URL}
+      PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL}
+    ports:
+      - "${ORDER_SERVICE_PORT}:${ORDER_SERVICE_PORT}"
+    networks:
+      - foodhub-net
+
+  # ── API Gateway (Spring Cloud Gateway) ───────────────────
+  api-gateway:
+    build:
+      context: ./api-gateway
+    container_name: foodhub-gateway
+    restart: unless-stopped
+    depends_on:
+      - restaurant-service
+      - user-service
+      - payment-service
+      - order-service
+    environment:
+      SERVER_PORT: ${GATEWAY_PORT}
+      RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL}
+      USER_SERVICE_URL: ${USER_SERVICE_URL}
+      PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL}
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL}
+    ports:
+      - "${GATEWAY_PORT}:${GATEWAY_PORT}"
+    networks:
+      - foodhub-net

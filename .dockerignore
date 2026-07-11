@@ -1,0 +1,43 @@
+# Root .dockerignore
+# Avoid sending unnecessary and sensitive files to the Docker daemon
+.git
+.github
+.idea
+.vscode
+*.iml
+*.ipr
+*.iws
+.DS_Store
+Thumbs.db
+*.log
+*.sql
+*.db
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pub
+*.cert
+*.crt
+*.pfx
+*.p12
+*.jks
+*.keystore
+
+# Java/Maven files
+**/target/
+**/.mvn/
+**/bin/
+
+# Node files
+**/node_modules/
+**/npm-debug.log*
+
+# Python files
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
+**/.venv/
+**/venv/
+**/*.egg-info/
